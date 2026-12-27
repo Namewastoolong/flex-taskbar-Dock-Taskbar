@@ -315,8 +315,8 @@ fn create() {
             ("← Add to category", ALL_ADD),
             ("Pin to strip", ALL_PIN),
             ("Icon…", ALL_ICON),
-            ("View…", ALL_VIEW),
             ("New custom app…", CUSTOM_NEW),
+            ("View…", ALL_VIEW),
             ("Edit…", CUSTOM_EDIT),
             ("Delete", CUSTOM_DELETE),
             // Its text follows what the last check found (see `show_version`).
@@ -539,8 +539,8 @@ fn layout() {
     place(LBL_ALL, ix[2], sub_y, inner_w, s(16));
     place(ALL_FILTER, ix[2], content, inner_w, s(24));
     let all_top = content + s(24) + gap;
-    let all_add = group(&[ALL_ADD, ALL_PIN, ALL_ICON, ALL_VIEW], inner_w);
-    let all_custom = group(&[CUSTOM_NEW, CUSTOM_EDIT, CUSTOM_DELETE], inner_w);
+    let all_add = group(&[ALL_ADD, ALL_PIN, ALL_ICON], inner_w);
+    let all_custom = group(&[CUSTOM_NEW, ALL_VIEW, CUSTOM_EDIT, CUSTOM_DELETE], inner_w);
     let all_buttons_h = group_h(&all_add) + gap + group_h(&all_custom);
     let all_bottom = card_bottom - all_buttons_h - gap;
     place(ALL, ix[2], all_top, inner_w, all_bottom - all_top);

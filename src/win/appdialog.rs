@@ -12,15 +12,17 @@ use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NODEREFERENCELINKS, OPENFILENAMEW,
 };
 use windows::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED, EM_SETSEL};
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetKeyState, SetFocus, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, ES_READONLY, GetMessageW, GetWindowRect, IDCANCEL, IDOK,
-    IsDialogMessageW, MSG, PostQuitMessage, RegisterClassW, SW_SHOW, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
-    SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_COPY,
-    WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_NOTIFY, WM_PAINT,
-    WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_DLGMODALFRAME, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE,
+    DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY, GetMessageW, GetNextDlgTabItem,
+    GetWindowRect, IDCANCEL, IDOK, IsDialogMessageW, MSG, PostQuitMessage, RegisterClassW, SW_SHOW, SWP_NOZORDER,
+    SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_CLOSE, WM_COMMAND, WM_COPY, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_NOTIFY, WM_PAINT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_DLGMODALFRAME, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -114,7 +116,7 @@ pub fn view(owner: HWND, app: &Details) {
         // Only known for the user's own apps.
         admin: app.custom.then_some(app.admin),
         hint: if app.custom {
-            "To change one of your custom apps, select it in the All apps list and click Edit…."
+            "This is one of your custom apps: the Edit… button under the All apps list changes it."
         } else {
             "This app comes from Windows or a package manager, so its command can't be changed here."
         },
@@ -192,7 +194,13 @@ fn show(owner: HWND, form: &Form) -> Option<CustomApp> {
         let browse = id == TARGET && !form.view;
         add(0, "STATIC", label, label_style, lx, y + s(4), fx - lx - s(6), s(20));
         let w = if browse { fw - s(90) } else { fw };
-        add(id, "EDIT", value, edit_style, fx, y, w, s(24));
+        // The whole command wraps, so a long one can be read at a glance.
+        let (style, h) = if id == COMMAND {
+            (WS_TABSTOP | WS_BORDER | WINDOW_STYLE((ES_MULTILINE | ES_READONLY) as u32), 74)
+        } else {
+            (edit_style, 24)
+        };
+        add(id, "EDIT", value, style, fx, y, w, s(h));
         if browse {
             add(
                 BROWSE,
@@ -205,7 +213,7 @@ fn show(owner: HWND, form: &Form) -> Option<CustomApp> {
                 rh,
             );
         }
-        y += s(34);
+        y += s(h + 10);
     }
     if form.admin.is_some() {
         let style = WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32);
@@ -302,7 +310,7 @@ fn show(owner: HWND, form: &Form) -> Option<CustomApp> {
             break;
         }
         unsafe {
-            if !IsDialogMessageW(hwnd, &msg).as_bool() {
+            if !command_key(hwnd, &msg) && !IsDialogMessageW(hwnd, &msg).as_bool() {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -324,6 +332,26 @@ fn select_all(edit: HWND) {
     unsafe {
         SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
     }
+}
+
+/// Tab, Enter and Esc in the command's box. Having several lines, it asks for
+/// every key, which would leave the keyboard stuck in it.
+fn command_key(hwnd: HWND, msg: &MSG) -> bool {
+    let edit = ctl(COMMAND);
+    if msg.message != WM_KEYDOWN || edit.is_invalid() || msg.hwnd != edit {
+        return false;
+    }
+    match msg.wParam.0 as u16 {
+        k if k == VK_TAB.0 => unsafe {
+            let back = GetKeyState(VK_SHIFT.0 as i32) < 0;
+            if let Ok(next) = GetNextDlgTabItem(hwnd, Some(edit), back) {
+                let _ = SetFocus(Some(next));
+            }
+        },
+        k if k == VK_ESCAPE.0 || k == VK_RETURN.0 => finish(false, hwnd),
+        _ => return false,
+    }
+    true
 }
 
 /// Puts the whole command on the clipboard, by way of its text box.
