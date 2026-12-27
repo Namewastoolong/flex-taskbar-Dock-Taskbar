@@ -1,4 +1,5 @@
-//! Modal dialog for adding or editing a custom app.
+//! Modal dialog for adding or editing a custom app, and for looking at the
+//! command behind any app without being able to change it.
 
 use super::ui::{self, scale, wide};
 use super::{app, panel};
@@ -10,15 +11,18 @@ use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, GetSysColorBrush, HBRUSH, HFON
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NODEREFERENCELINKS, OPENFILENAMEW,
 };
-use windows::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED};
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED, EM_SETSEL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetKeyState, SetFocus, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, GetMessageW, GetWindowRect, IDCANCEL, IDOK, IsDialogMessageW, MSG,
-    PostQuitMessage, RegisterClassW, SW_SHOW, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos,
-    ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_NOTIFY, WM_PAINT, WNDCLASSW, WS_BORDER, WS_CAPTION,
-    WS_CHILD, WS_CLIPCHILDREN, WS_EX_DLGMODALFRAME, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY, GetMessageW, GetNextDlgTabItem,
+    GetWindowRect, IDCANCEL, IDOK, IsDialogMessageW, MSG, PostQuitMessage, RegisterClassW, SW_SHOW, SWP_NOZORDER,
+    SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_CLOSE, WM_COMMAND, WM_COPY, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_NOTIFY, WM_PAINT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_DLGMODALFRAME, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -28,10 +32,15 @@ const BROWSE: u16 = 12;
 const ARGS: u16 = 13;
 const DIR: u16 = 14;
 const ADMIN: u16 = 15;
+const KIND: u16 = 16;
+const COMMAND: u16 = 17;
+const COPY: u16 = 18;
 
 struct Dialog {
     controls: HashMap<u16, HWND>,
     result: Option<CustomApp>,
+    /// Only showing an app: nothing can be typed, and there is no result.
+    view: bool,
     done: bool,
 }
 
@@ -43,14 +52,85 @@ fn ctl(id: u16) -> HWND {
     DIALOG.with(|d| d.borrow().as_ref().and_then(|d| d.controls.get(&id).copied()).unwrap_or_default())
 }
 
+/// What an app runs, as [`view`] shows it.
+pub struct Details {
+    pub name: String,
+    pub kind: String,
+    pub target: String,
+    pub args: String,
+    pub dir: String,
+    pub command: String,
+    pub admin: bool,
+    /// One of the user's own apps, which *Edit…* can change.
+    pub custom: bool,
+}
+
+/// What the dialog holds: the fields of a custom app, or an app to look at.
+struct Form<'a> {
+    title: &'a str,
+    subtitle: &'a str,
+    /// Label, control id and text of each field.
+    fields: Vec<(&'a str, u16, &'a str)>,
+    /// The *Run as administrator* box, when there is one.
+    admin: Option<bool>,
+    hint: &'a str,
+    view: bool,
+}
+
 /// Shows the dialog and returns the edited fields (id left empty), or `None` if
 /// cancelled.
 pub fn edit(owner: HWND, initial: &CustomApp, title: &str) -> Option<CustomApp> {
+    let form = Form {
+        title,
+        subtitle: "A program, file, website or shell location to launch from the bar and the menus.",
+        fields: vec![
+            ("Name", NAME, &initial.name),
+            ("Target", TARGET, &initial.target),
+            ("Arguments", ARGS, &initial.args),
+            ("Start in", DIR, &initial.working_dir),
+        ],
+        admin: Some(initial.run_as_admin),
+        hint: "Target can be a program, a shortcut, any file, a URL (https://…), shell:AppsFolder\\… or a protocol such as ms-settings:. \
+               For a browser web app use the browser's proxy exe with --app-id=… in Arguments.",
+        view: false,
+    };
+    show(owner, &form)
+}
+
+/// Shows what an app runs. The text can be selected and copied, not changed.
+pub fn view(owner: HWND, app: &Details) {
+    let mut fields = vec![
+        ("Name", NAME, app.name.as_str()),
+        ("Type", KIND, &app.kind),
+        ("Target", TARGET, &app.target),
+        ("Arguments", ARGS, &app.args),
+    ];
+    if !app.dir.is_empty() {
+        fields.push(("Start in", DIR, &app.dir));
+    }
+    fields.push(("Command", COMMAND, &app.command));
+    let form = Form {
+        title: "App command",
+        subtitle: "What this app runs. For looking at and copying only: nothing here can be changed.",
+        fields,
+        // Only known for the user's own apps.
+        admin: app.custom.then_some(app.admin),
+        hint: if app.custom {
+            "This is one of your custom apps: the Edit… button under the All apps list changes it."
+        } else {
+            "This app comes from Windows or a package manager, so its command can't be changed here."
+        },
+        view: true,
+    };
+    show(owner, &form);
+}
+
+fn show(owner: HWND, form: &Form) -> Option<CustomApp> {
     if DIALOG.with(|d| d.borrow().is_some()) {
         return None; // already open
     }
     let class = wide("FlexTaskbar.AppDialog");
-    let title_w = wide(title);
+    let title_w = wide(form.title);
     let dpi = ui::dpi_of(owner);
     let s = |v: i32| scale(v, dpi);
     let font: HFONT = ui::message_font(dpi, 1.0);
@@ -107,18 +187,21 @@ pub fn edit(owner: HWND, initial: &CustomApp, title: &str) -> Option<CustomApp> 
         }
         c
     };
-    let edit_style = WS_TABSTOP | WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
+    let read_only = if form.view { ES_READONLY } else { 0 };
+    let edit_style = WS_TABSTOP | WS_BORDER | WINDOW_STYLE((ES_AUTOHSCROLL | read_only) as u32);
     let label_style = ui::SS_LABEL;
-    for (label, id, value) in [
-        ("Name", NAME, initial.name.as_str()),
-        ("Target", TARGET, initial.target.as_str()),
-        ("Arguments", ARGS, initial.args.as_str()),
-        ("Start in", DIR, initial.working_dir.as_str()),
-    ] {
+    for &(label, id, value) in &form.fields {
+        let browse = id == TARGET && !form.view;
         add(0, "STATIC", label, label_style, lx, y + s(4), fx - lx - s(6), s(20));
-        let w = if id == TARGET { fw - s(90) } else { fw };
-        add(id, "EDIT", value, edit_style, fx, y, w, s(24));
-        if id == TARGET {
+        let w = if browse { fw - s(90) } else { fw };
+        // The whole command wraps, so a long one can be read at a glance.
+        let (style, h) = if id == COMMAND {
+            (WS_TABSTOP | WS_BORDER | WINDOW_STYLE((ES_MULTILINE | ES_READONLY) as u32), 74)
+        } else {
+            (edit_style, 24)
+        };
+        add(id, "EDIT", value, style, fx, y, w, s(h));
+        if browse {
             add(
                 BROWSE,
                 "BUTTON",
@@ -130,15 +213,17 @@ pub fn edit(owner: HWND, initial: &CustomApp, title: &str) -> Option<CustomApp> 
                 rh,
             );
         }
-        y += s(34);
+        y += s(h + 10);
     }
-    add(ADMIN, "BUTTON", "Run as administrator", WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32), fx, y, fw, s(22));
-    y += s(30);
+    if form.admin.is_some() {
+        let style = WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32);
+        add(ADMIN, "BUTTON", "Run as administrator", style, fx, y, fw, s(22));
+        y += s(30);
+    }
     let hint = add(
         0,
         "STATIC",
-        "Target can be a program, a shortcut, any file, a URL (https://…), shell:AppsFolder\\… or a protocol such as ms-settings:. \
-         For a browser web app use the browser's proxy exe with --app-id=… in Arguments.",
+        form.hint,
         WINDOW_STYLE(0x0080), // SS_NOPREFIX, wrapping
         fx,
         y,
@@ -150,20 +235,15 @@ pub fn edit(owner: HWND, initial: &CustomApp, title: &str) -> Option<CustomApp> 
     let footer = y + pm.margin;
     let right = pm.margin + card_w + pm.margin;
     let by = footer + (pm.footer - rh) / 2;
-    add(
-        IDOK.0 as u16,
-        "BUTTON",
-        "OK",
-        WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
-        right - pm.margin - s(2 * 96 + 6),
-        by,
-        s(96),
-        rh,
-    );
+    let (id, label, style, w) = match form.view {
+        true => (COPY, "Copy command", BS_PUSHBUTTON, 124),
+        false => (IDOK.0 as u16, "OK", BS_DEFPUSHBUTTON, 96),
+    };
+    add(id, "BUTTON", label, WS_TABSTOP | WINDOW_STYLE(style as u32), right - pm.margin - s(96 + 6 + w), by, s(w), rh);
     add(
         IDCANCEL.0 as u16,
         "BUTTON",
-        "Cancel",
+        if form.view { "Close" } else { "Cancel" },
         WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
         right - pm.margin - s(96),
         by,
@@ -173,8 +253,8 @@ pub fn edit(owner: HWND, initial: &CustomApp, title: &str) -> Option<CustomApp> 
     panel::set(
         hwnd,
         panel::Page {
-            title: title.to_string(),
-            subtitle: "A program, file, website or shell location to launch from the bar and the menus.".into(),
+            title: form.title.to_string(),
+            subtitle: form.subtitle.to_string(),
             cards: vec![panel::Card {
                 rect: RECT { left: pm.margin, top: card_top, right: pm.margin + card_w, bottom: y },
                 title: "App".into(),
@@ -202,14 +282,20 @@ pub fn edit(owner: HWND, initial: &CustomApp, title: &str) -> Option<CustomApp> 
     }
 
     panel::apply_theme(hwnd);
-    DIALOG.with(|d| *d.borrow_mut() = Some(Dialog { controls, result: None, done: false }));
-    let check = if initial.run_as_admin { BST_CHECKED } else { BST_UNCHECKED };
+    DIALOG.with(|d| *d.borrow_mut() = Some(Dialog { controls, result: None, view: form.view, done: false }));
+    let check = if form.admin == Some(true) { BST_CHECKED } else { BST_UNCHECKED };
     unsafe {
-        SendMessageW(ctl(ADMIN), BM_SETCHECK, Some(WPARAM(check.0 as usize)), Some(LPARAM(0)));
+        if form.admin.is_some() {
+            SendMessageW(ctl(ADMIN), BM_SETCHECK, Some(WPARAM(check.0 as usize)), Some(LPARAM(0)));
+            let _ = EnableWindow(ctl(ADMIN), !form.view);
+        }
         let _ = EnableWindow(owner, false);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
-        let _ = SetFocus(Some(ctl(NAME)));
+        let _ = SetFocus(Some(ctl(if form.view { COMMAND } else { NAME })));
+        if form.view {
+            select_all(ctl(COMMAND));
+        }
     }
 
     // Modal loop.
@@ -224,7 +310,7 @@ pub fn edit(owner: HWND, initial: &CustomApp, title: &str) -> Option<CustomApp> 
             break;
         }
         unsafe {
-            if !IsDialogMessageW(hwnd, &msg).as_bool() {
+            if !command_key(hwnd, &msg) && !IsDialogMessageW(hwnd, &msg).as_bool() {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -242,8 +328,45 @@ pub fn edit(owner: HWND, initial: &CustomApp, title: &str) -> Option<CustomApp> 
     DIALOG.with(|d| d.borrow_mut().take()).and_then(|d| d.result)
 }
 
+fn select_all(edit: HWND) {
+    unsafe {
+        SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+    }
+}
+
+/// Tab, Enter and Esc in the command's box. Having several lines, it asks for
+/// every key, which would leave the keyboard stuck in it.
+fn command_key(hwnd: HWND, msg: &MSG) -> bool {
+    let edit = ctl(COMMAND);
+    if msg.message != WM_KEYDOWN || edit.is_invalid() || msg.hwnd != edit {
+        return false;
+    }
+    match msg.wParam.0 as u16 {
+        k if k == VK_TAB.0 => unsafe {
+            let back = GetKeyState(VK_SHIFT.0 as i32) < 0;
+            if let Ok(next) = GetNextDlgTabItem(hwnd, Some(edit), back) {
+                let _ = SetFocus(Some(next));
+            }
+        },
+        k if k == VK_ESCAPE.0 || k == VK_RETURN.0 => finish(false, hwnd),
+        _ => return false,
+    }
+    true
+}
+
+/// Puts the whole command on the clipboard, by way of its text box.
+fn copy_command() {
+    let edit = ctl(COMMAND);
+    select_all(edit);
+    unsafe {
+        SendMessageW(edit, WM_COPY, Some(WPARAM(0)), Some(LPARAM(0)));
+    }
+}
+
 fn finish(ok: bool, hwnd: HWND) {
-    if ok {
+    // Enter while only looking at an app closes the window.
+    let view = DIALOG.with(|d| d.borrow().as_ref().is_some_and(|d| d.view));
+    if ok && !view {
         let name = ui::get_text(ctl(NAME)).trim().to_string();
         let target = ui::get_text(ctl(TARGET)).trim().trim_matches('"').to_string();
         if name.is_empty() || target.is_empty() {
@@ -306,6 +429,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 x if x == IDOK.0 => finish(true, hwnd),
                 x if x == IDCANCEL.0 => finish(false, hwnd),
                 x if x == BROWSE as i32 => browse(hwnd),
+                x if x == COPY as i32 => copy_command(),
                 _ => {}
             }
             LRESULT(0)

@@ -23,9 +23,9 @@ use windows::Win32::UI::Controls::{
     LVIS_FOCUSED, LVIS_SELECTED, LVITEMW, LVM_DELETEALLITEMS, LVM_GETNEXTITEM, LVM_INSERTCOLUMNW, LVM_INSERTITEMW,
     LVM_SETCOLUMNWIDTH, LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETIMAGELIST, LVM_SETITEMCOUNT, LVM_SETITEMSTATE,
     LVN_GETDISPINFOW, LVNI_SELECTED, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_NOCOLUMNHEADER, LVS_OWNERDATA,
-    LVS_REPORT, LVS_SHAREIMAGELISTS, LVS_SHOWSELALWAYS, LVSIL_SMALL, NMHDR, NMLVDISPINFOW, NMTREEVIEWW, NMTVDISPINFOW,
-    SetWindowTheme, TVE_COLLAPSE, TVE_EXPAND, TVGN_CARET, TVI_LAST, TVI_ROOT, TVIF_IMAGE, TVIF_PARAM,
-    TVIF_SELECTEDIMAGE, TVIF_TEXT, TVINSERTSTRUCTW, TVINSERTSTRUCTW_0, TVITEMEXW, TVITEMW, TVM_DELETEITEM,
+    LVS_REPORT, LVS_SHAREIMAGELISTS, LVS_SHOWSELALWAYS, LVSIL_SMALL, NM_DBLCLK, NMHDR, NMITEMACTIVATE, NMLVDISPINFOW,
+    NMTREEVIEWW, NMTVDISPINFOW, SetWindowTheme, TVE_COLLAPSE, TVE_EXPAND, TVGN_CARET, TVI_LAST, TVI_ROOT, TVIF_IMAGE,
+    TVIF_PARAM, TVIF_SELECTEDIMAGE, TVIF_TEXT, TVINSERTSTRUCTW, TVINSERTSTRUCTW_0, TVITEMEXW, TVITEMW, TVM_DELETEITEM,
     TVM_EDITLABELW, TVM_EXPAND, TVM_GETITEMW, TVM_GETNEXTITEM, TVM_INSERTITEMW, TVM_SELECTITEM, TVM_SETIMAGELIST,
     TVN_ENDLABELEDITW, TVN_ITEMEXPANDEDW, TVN_SELCHANGEDW, TVS_EDITLABELS, TVS_HASBUTTONS, TVS_HASLINES,
     TVS_LINESATROOT, TVS_SHOWSELALWAYS, TVSIL_NORMAL,
@@ -66,6 +66,9 @@ const ALL_ICON: u16 = 43;
 const CUSTOM_NEW: u16 = 44;
 const CUSTOM_EDIT: u16 = 45;
 const CUSTOM_DELETE: u16 = 46;
+const ALL_VIEW: u16 = 47;
+/// Sent by a double-click in the category's app list.
+const APP_VIEW: u16 = 48;
 const AUTOSTART: u16 = 50;
 const HK_SEARCH: u16 = 51;
 const HK_MENU: u16 = 52;
@@ -313,6 +316,7 @@ fn create() {
             ("Pin to strip", ALL_PIN),
             ("Icon…", ALL_ICON),
             ("New custom app…", CUSTOM_NEW),
+            ("View…", ALL_VIEW),
             ("Edit…", CUSTOM_EDIT),
             ("Delete", CUSTOM_DELETE),
             // Its text follows what the last check found (see `show_version`).
@@ -536,7 +540,7 @@ fn layout() {
     place(ALL_FILTER, ix[2], content, inner_w, s(24));
     let all_top = content + s(24) + gap;
     let all_add = group(&[ALL_ADD, ALL_PIN, ALL_ICON], inner_w);
-    let all_custom = group(&[CUSTOM_NEW, CUSTOM_EDIT, CUSTOM_DELETE], inner_w);
+    let all_custom = group(&[CUSTOM_NEW, ALL_VIEW, CUSTOM_EDIT, CUSTOM_DELETE], inner_w);
     let all_buttons_h = group_h(&all_add) + gap + group_h(&all_custom);
     let all_bottom = card_bottom - all_buttons_h - gap;
     place(ALL, ix[2], all_top, inner_w, all_bottom - all_top);
@@ -1180,6 +1184,19 @@ fn after_custom_change(id: &str) {
     super::searchwin::catalog_changed();
 }
 
+/// Shows what the app selected in `list` runs, read-only.
+fn view_app(owner: HWND, list: u16) {
+    let ids = selected_rows(list);
+    let [id] = ids.as_slice() else {
+        ui::info(Some(owner), "Select one app in the All apps list to see the command it runs.");
+        return;
+    };
+    match app::launch_details(id) {
+        Some(details) => appdialog::view(owner, &details),
+        None => ui::info(Some(owner), "That app is no longer installed, so there is no command to show."),
+    }
+}
+
 fn edit_custom_app(owner: HWND) {
     let ids = selected_rows(ALL);
     let [id] = ids.as_slice() else {
@@ -1189,7 +1206,7 @@ fn edit_custom_app(owner: HWND) {
     let Some(current) = app::with(|s| s.cfg.custom_app(id).cloned()) else {
         ui::info(
             Some(owner),
-            "Only custom apps can be edited. The others come from Windows' own app list; you can still change their icon.",
+            "Only custom apps can be edited. The others come from Windows' own app list; you can still see what they run with View…, and change their icon.",
         );
         return;
     };
@@ -1861,6 +1878,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     show_version();
                 }
                 CUSTOM_NEW => new_custom_app(hwnd, CustomApp::default()),
+                ALL_VIEW => view_app(hwnd, ALL),
+                APP_VIEW => view_app(hwnd, APPS),
                 CUSTOM_EDIT => edit_custom_app(hwnd),
                 CUSTOM_DELETE => delete_custom_app(hwnd),
                 AUTOSTART => {
@@ -1987,6 +2006,23 @@ unsafe fn on_notify(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRE
                 );
             }
             LRESULT(1)
+        }
+        (ALL | APPS, NM_DBLCLK) => {
+            // Not on the empty space under the rows. Opened by a message of
+            // its own, so the list isn't left waiting inside this one.
+            let row = unsafe { &*(lparam.0 as *const NMITEMACTIVATE) }.iItem;
+            if row >= 0 {
+                let command = if id == ALL { ALL_VIEW } else { APP_VIEW };
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        Some(hwnd),
+                        WM_COMMAND,
+                        WPARAM(command as usize),
+                        LPARAM(0),
+                    );
+                }
+            }
+            LRESULT(0)
         }
         (ALL, LVN_GETDISPINFOW) | (APPS, LVN_GETDISPINFOW) => {
             let di = unsafe { &mut *(lparam.0 as *mut NMLVDISPINFOW) };

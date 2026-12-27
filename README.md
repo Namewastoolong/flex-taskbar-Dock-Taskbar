@@ -188,6 +188,18 @@ folder and "Run as administrator". Browser web apps can also be added by hand,
 for example target `chrome_proxy.exe` with arguments `--profile-directory=Default --app-id=…`.
 To add apps quickly, drag `.exe` or `.lnk` files onto the Manage window.
 
+#### Seeing what an app runs
+
+Select any app in the Manage window's *All apps* list and click *View…*, or
+double-click it there or in a category's list. A window shows its type, target,
+arguments and the whole command, for desktop programs, Store apps, Chrome and
+Edge web apps, package managers' programs and your custom apps alike. The text
+can be selected, and *Copy command* copies it, but nothing in that window can be
+changed; only your own custom apps can, with *Edit…*. A Store app has no program
+of its own to name, so it shows the `shell:AppsFolder\…` address Windows starts
+it by. For the others from Windows' list, the program and arguments are the ones
+Windows reports for its shortcut; FlexTaskbar starts the entry itself, as Start does.
+
 #### Custom icons
 
 Any app or category can have a picture of its own, from PNG, ICO, SVG, JPG, BMP or GIF
@@ -880,7 +892,8 @@ Your old categories can be imported (see above).
      type the name. *Rename*, *Delete*, ▲/▼ (reorder), *← Out* / *In →*
      (change nesting) and *Icon…* work on the selected category.
    - **All apps** (right): select one or more apps (Ctrl+click selects
-     several) and click *← Add to category*.
+     several) and click *← Add to category*. *View…* shows the command an
+     app runs.
    - **Apps in this category** (middle): reorder or remove the apps in the
      selected category.
    - To put an app straight on the strip, select it under **All apps** and

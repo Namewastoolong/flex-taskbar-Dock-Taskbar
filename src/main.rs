@@ -7,6 +7,7 @@ mod appkind;
 mod autohide;
 mod backup;
 mod bars;
+mod cmdline;
 mod config;
 mod filemanager;
 mod flyanim;
