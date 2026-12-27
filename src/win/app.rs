@@ -782,39 +782,71 @@ pub fn launch_app(id: &str) {
     launch_new_copy(id);
 }
 
+/// What starting the app `id` runs.
+fn launch_target(s: &State, id: &str) -> Option<Target> {
+    let entry = s.catalog.get(id)?;
+    Some(match &entry.source {
+        AppSource::Shell(pn) => Target::Shell(pn.clone()),
+        // A package manager's command-line tool opens in a console that
+        // stays open (it would otherwise flash and close).
+        AppSource::File(path) if matches!(entry.kind, AppKind::Package(_)) && is_console_program(path) => {
+            match crate::pkgsources::console_args(path) {
+                Some(args) => {
+                    Target::Custom { target: "%ComSpec%".into(), args, dir: "%USERPROFILE%".into(), admin: false }
+                }
+                // A path cmd can't be given safely: start it directly.
+                None => Target::Custom { target: path.clone(), args: String::new(), dir: String::new(), admin: false },
+            }
+        }
+        AppSource::File(path) => {
+            Target::Custom { target: path.clone(), args: String::new(), dir: String::new(), admin: false }
+        }
+        AppSource::Custom => {
+            let c = s.cfg.custom_app(id)?;
+            Target::Custom {
+                target: c.target.clone(),
+                args: c.args.clone(),
+                dir: c.working_dir.clone(),
+                admin: c.run_as_admin,
+            }
+        }
+    })
+}
+
+/// What the app `id` runs, for looking at (the Manage window's *View…*).
+pub fn launch_details(id: &str) -> Option<super::appdialog::Details> {
+    let (entry, target) = with(|s| Some((s.catalog.get(id)?.clone(), launch_target(s, id)?)))?;
+    let (target, args, dir, admin) = match target {
+        // Started as its Apps folder item; show the program behind that.
+        Target::Shell(name) => {
+            let (program, args) = catalog::shell_command(&name);
+            let target = program.unwrap_or_else(|| crate::cmdline::apps_folder_target(&name));
+            (target, args.trim().to_string(), String::new(), false)
+        }
+        Target::Custom { target, args, dir, admin } => (target, args, dir, admin),
+        Target::Path(path) => (path.display().to_string(), String::new(), String::new(), false),
+    };
+    let kind = match entry.kind.label() {
+        "" => "Desktop program",
+        label => label,
+    };
+    Some(super::appdialog::Details {
+        command: crate::cmdline::command_line(&target, &args),
+        name: entry.name,
+        kind: kind.to_string(),
+        custom: matches!(entry.source, AppSource::Custom),
+        target,
+        args,
+        dir,
+        admin,
+    })
+}
+
 /// Starts the app whether or not one is already open — what *Run* on an app's
 /// menu does, and where a click lands when there is no window to switch to.
 pub fn launch_new_copy(id: &str) {
     let target = with(|s| {
-        let entry = s.catalog.get(id)?;
-        let target = match &entry.source {
-            AppSource::Shell(pn) => Target::Shell(pn.clone()),
-            // A package manager's command-line tool opens in a console that
-            // stays open (it would otherwise flash and close).
-            AppSource::File(path) if matches!(entry.kind, AppKind::Package(_)) && is_console_program(path) => {
-                match crate::pkgsources::console_args(path) {
-                    Some(args) => {
-                        Target::Custom { target: "%ComSpec%".into(), args, dir: "%USERPROFILE%".into(), admin: false }
-                    }
-                    // A path cmd can't be given safely: start it directly.
-                    None => {
-                        Target::Custom { target: path.clone(), args: String::new(), dir: String::new(), admin: false }
-                    }
-                }
-            }
-            AppSource::File(path) => {
-                Target::Custom { target: path.clone(), args: String::new(), dir: String::new(), admin: false }
-            }
-            AppSource::Custom => {
-                let c = s.cfg.custom_app(id)?;
-                Target::Custom {
-                    target: c.target.clone(),
-                    args: c.args.clone(),
-                    dir: c.working_dir.clone(),
-                    admin: c.run_as_admin,
-                }
-            }
-        };
+        let target = launch_target(s, id)?;
         s.cfg.record_recent(id);
         Some(target)
     });

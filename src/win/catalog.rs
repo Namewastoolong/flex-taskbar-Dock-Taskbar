@@ -14,13 +14,15 @@ use crate::{pkgsources, running};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
+use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::Storage::EnhancedStorage::{PKEY_Link_Arguments, PKEY_Link_TargetParsingPath};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2, KF_FLAG_DEFAULT,
-    SHGetKnownFolderItem, SHGetKnownFolderPath, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    SHCreateItemFromParsingName, SHGetKnownFolderItem, SHGetKnownFolderPath, SIGDN, SIGDN_NORMALDISPLAY,
+    SIGDN_PARENTRELATIVEPARSING,
 };
-use windows::core::{Interface, Result};
+use windows::core::{Interface, PCWSTR, Result};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ShellApp {
@@ -282,9 +284,24 @@ fn scan_start_menu() -> Vec<ShellApp> {
 
 /// A shortcut's target program, as the Apps folder reports it.
 fn link_target(item: &IShellItem) -> Option<String> {
+    item_string(item, &PKEY_Link_TargetParsingPath)
+}
+
+/// The program and arguments behind an Apps folder item, as the shell reports
+/// them now. No program for a Store app, which Windows starts by its id.
+/// Needs COM initialized on the calling thread.
+pub fn shell_command(parsing_name: &str) -> (Option<String>, String) {
+    let path = super::ui::wide(&format!("shell:AppsFolder\\{parsing_name}"));
+    let item = unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(path.as_ptr()), None) }.ok();
+    let target = item.as_ref().and_then(link_target).or_else(|| known_folder_path(parsing_name));
+    let args = item.as_ref().and_then(|i| item_string(i, &PKEY_Link_Arguments)).unwrap_or_default();
+    (target, args)
+}
+
+fn item_string(item: &IShellItem, key: &PROPERTYKEY) -> Option<String> {
     unsafe {
         let item2: IShellItem2 = item.cast().ok()?;
-        let p = item2.GetString(&PKEY_Link_TargetParsingPath).ok()?;
+        let p = item2.GetString(key).ok()?;
         let s = p.to_string().ok();
         CoTaskMemFree(Some(p.0 as *const _));
         s.filter(|s| !s.is_empty())
