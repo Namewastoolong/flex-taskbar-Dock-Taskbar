@@ -118,6 +118,10 @@ jobs:
 
       - name: Release notes from the commits since the last tag
         run: |
+          # git writes UTF-8, but PowerShell decodes a program's output with
+          # the console's code page. On a runner started as a service that is
+          # the old DOS one, which garbled an "…" in the 2.5.0 notes.
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
           $previous = git describe --tags --abbrev=0 "${{ github.ref_name }}^" 2>$null
           $range = if ($previous) { "$previous..${{ github.ref_name }}" } else { "${{ github.ref_name }}" }
           $log = git log --no-merges --pretty=format:"- %s" $range
@@ -162,7 +166,7 @@ jobs:
             prerelease = $false
           } | ConvertTo-Json
           $release = Invoke-RestMethod -Method Post -Uri "$api/releases" -Headers $headers `
-            -ContentType 'application/json' -Body $body
+            -ContentType 'application/json; charset=utf-8' -Body $body
           Write-Host "Release $($release.id) created at $($release.html_url)"
           foreach ($file in Get-ChildItem dist -File) {
             $uri = "$api/releases/$($release.id)/assets?name=$([uri]::EscapeDataString($file.Name))"
